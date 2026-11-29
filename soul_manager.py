@@ -232,6 +232,7 @@ class SoulManager:
         self._refreshing = asyncio.Lock()
         self._initial_done = False
         self._load_from_disk()
+        self._last_learning_summary = self._load_learning_summary()
 
     # -------------------------------------------------------------- IO
     def _load_from_disk(self) -> None:
@@ -368,7 +369,7 @@ class SoulManager:
         log.info("Soul.md generated (%d bytes).", len(text))
         # Generar learning summary
         learn = await self._gen_learning_summary(text, msgs, is_initial=True)
-        self._last_learning_summary = learn
+        self._set_learning_summary(learn)
         return AnalysisResult(
             ok=True,
             soul_md_size=len(text),
@@ -438,7 +439,7 @@ class SoulManager:
             self._last_refresh_at = time.time()
             log.info("Soul.md refreshed (%d bytes).", len(text))
             learn = await self._gen_learning_summary(text, msgs, is_initial=False)
-            self._last_learning_summary = learn
+            self._set_learning_summary(learn)
             return AnalysisResult(
                 ok=True,
                 soul_md_size=len(text),
@@ -562,6 +563,24 @@ Conversación reciente:
 
     def last_learning_summary(self) -> str:
         return self._last_learning_summary
+
+    def _set_learning_summary(self, text: str) -> None:
+        """Guarda el resumen en memoria y en disco (sobrevive al reinicio)."""
+        self._last_learning_summary = text or ""
+        try:
+            path = self.soul_md_path.parent / "learning_summary.txt"
+            path.write_text(self._last_learning_summary, encoding="utf-8")
+        except OSError as e:
+            log.debug("No se pudo persistir learning summary: %s", e)
+
+    def _load_learning_summary(self) -> str:
+        try:
+            path = self.soul_md_path.parent / "learning_summary.txt"
+            if path.exists():
+                return path.read_text(encoding="utf-8").strip()
+        except OSError:
+            pass
+        return ""
 
     def stats(self) -> dict:
         return {
