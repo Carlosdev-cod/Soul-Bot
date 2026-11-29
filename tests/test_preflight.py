@@ -111,6 +111,17 @@ def test_report_mentions_error_count(tmp_path):
     assert "error(es) bloqueante(s)" in report
 
 
+def test_scope_telegram_skips_ai_checks(tmp_path):
+    cfg = json.loads(json.dumps(VALID_CFG))
+    cfg["ai"]["api_key"] = "REEMPLAZA_CON_TU_API_KEY"
+    checks = preflight.run_checks(_write(tmp_path, cfg), tmp_path, scope="telegram")
+    assert not any("api_key" in c.title for c in checks)
+    assert not any(c.level == preflight.FAIL for c in checks)
+    # Con el alcance completo sí debe fallar
+    full = preflight.run_checks(_write(tmp_path, cfg), tmp_path)
+    assert any("api_key" in c.title and c.level == preflight.FAIL for c in full)
+
+
 def test_init_config_copies_example(tmp_path):
     example = Path(__file__).resolve().parent.parent / "config.example.json"
     (tmp_path / "config.example.json").write_text(

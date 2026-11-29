@@ -70,8 +70,48 @@ from soul_manager import SoulManager
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
+SESSION_DIR = BASE_DIR / "session"
 
 log = logging.getLogger("soul.main")
+
+
+def session_string_path(cfg: dict) -> Path:
+    name = cfg.get("telegram", {}).get("session_name", "soul_agent")
+    return SESSION_DIR / f"{name}.session_string"
+
+
+def build_client(cfg: dict) -> Client:
+    """Construye el cliente de Telegram, prefiriendo una session string si hay.
+
+    Orden de precedencia:
+      1. `telegram.session_string` en config.json
+      2. session/<session_name>.session_string (generado por `--qr`)
+      3. session/<session_name>.session (login normal con código)
+    """
+    t = cfg["telegram"]
+    s = (t.get("session_string") or "").strip()
+    if not s:
+        p = session_string_path(cfg)
+        if p.exists():
+            s = p.read_text(encoding="utf-8").strip()
+    if s:
+        log.info("Usando session string (%d caracteres)", len(s))
+        return Client(
+            name=t.get("session_name", "soul_agent"),
+            api_id=int(t["api_id"]),
+            api_hash=t["api_hash"],
+            phone_number=t.get("phone_number"),
+            session_string=s,
+            in_memory=False,
+        )
+    return Client(
+        name=t.get("session_name", "soul_agent"),
+        api_id=int(t["api_id"]),
+        api_hash=t["api_hash"],
+        phone_number=t.get("phone_number"),
+        workdir=str(SESSION_DIR),
+        in_memory=False,
+    )
 
 
 # =====================================================================
@@ -138,15 +178,7 @@ class SoulAgent:
         self._refresh_task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
         # Telegram client
-        t = cfg["telegram"]
-        self.app = Client(
-            name=t.get("session_name", "soul_agent"),
-            api_id=t["api_id"],
-            api_hash=t["api_hash"],
-            phone_number=t.get("phone_number"),
-            workdir=str(BASE_DIR / "session"),
-            in_memory=False,
-        )
+        self.app = build_client(cfg)
         self.me: User | None = None
         self.toolbox = TelegramToolbox(
             client=self.app,
@@ -1297,20 +1329,194 @@ async def _amain() -> None:
         await agent.stop()
 
 
+async def _login_only() -> int:
+    """Inicia sesión en Telegram y guarda la sesión, sin arrancar el agente.
+
+    Útil para dejar la cuenta autenticada cuando todavía falta la API key de IA:
+    la sesión queda en session/<session_name>.session y el agente no volverá a
+    pedir el código.
+    """
+    cfg = load_config()
+    setup_logging(cfg)
+    checks = preflight.run_checks(CONFIG_PATH, BASE_DIR, scope="telegram")
+    for c in checks:
+        if c.level == preflight.FAIL:
+            log.error("%s%s", c.title, f" — {c.detail}" if c.detail else "")
+            if c.hint:
+                log.error("   ↳ %s", c.hint)
+    if any(c.level == preflight.FAIL for c in checks):
+        log.error("Login abortado: corrige lo anterior y reintenta.")
+        return 1
+
+    t = cfg["telegram"]
+    app = build_client(cfg)
+    print("📡 Conectando con Telegram… (si pide el código, escríbelo aquí abajo)")
+    await app.start()
+    try:
+        me = await app.get_me()
+        print(f"✅ Sesión iniciada: {me.first_name} (@{me.username}) id={me.id}")
+        if not int(cfg.get("auth", {}).get("owner_user_id") or 0):
+            def _set_owner(c: dict) -> None:
+                c.setdefault("auth", {})["owner_user_id"] = me.id
+            cfg = config_store.update_config(CONFIG_PATH, _set_owner)
+            print(f"   auth.owner_user_id = {me.id} guardado en config.json")
+        print("   Sesión guardada en session/. Ya puedes arrancar: python soul_agent.py")
+    finally:
+        try:
+            await app.stop()
+        except Exception:
+            pass
+    return 0
+
+
+async def _qr_loop(app: Client) -> User | None:
+    """Genera y refresca el QR hasta que se escanee (o se cancele con Ctrl-C).
+
+    Muestra el QR en ASCII y además lo guarda como imagen en session/qr.png,
+    porque en algunas fuentes de terminal el ASCII no es escaneable.
+    """
+    from pyrogram.errors import AuthTokenExpired, SessionPasswordNeeded
+    from pyrogram.qrlogin import QRLogin
+
+    try:
+        import qrcode
+    except ImportError:
+        qrcode = None
+        log.warning("qrcode no instalado: se mostrará el enlace tg:// en vez del QR "
+                    "(pip install \"qrcode[pil]\")")
+
+    png = SESSION_DIR / "qr.png"
+    while True:
+        q = QRLogin(app)
+        try:
+            await q.recreate()
+        except Exception as e:  # noqa: BLE001
+            log.error("No se pudo generar el QR: %s", e)
+            return None
+        url = q.url
+        if qrcode is not None:
+            try:
+                qrcode.make(url).save(str(png))
+                try:
+                    os.chmod(png, 0o600)
+                except OSError:
+                    pass
+            except Exception as e:  # noqa: BLE001
+                log.warning("No se pudo guardar la imagen del QR: %s", e)
+            code = qrcode.QRCode(border=1)
+            code.add_data(url)
+            code.make(fit=True)
+            code.print_ascii(invert=True)
+            print(f"   QR también en imagen: {png}", flush=True)
+        else:
+            print(f"   {url}", flush=True)
+        print("   Esperando escaneo… (Ctrl-C para cancelar)", flush=True)
+
+        try:
+            return await q.wait()
+        except asyncio.TimeoutError:
+            continue
+        except AuthTokenExpired:
+            continue
+        except SessionPasswordNeeded:
+            pwd = (await asyncio.to_thread(input, "Contraseña 2FA: ")).strip()
+            if not pwd:
+                return None
+            await app.check_password(pwd)
+            return await app.get_me()
+
+
+async def _qr_login() -> int:
+    """Login por QR: no necesita código SMS ni de la app.
+
+    Se escanea desde un móvil que ya tenga la cuenta abierta
+    (Ajustes → Privacidad y seguridad → Sesiones activas → Vincular dispositivo).
+    Al terminar guarda session/<name>.session_string para reutilizarla.
+    """
+    cfg = load_config()
+    setup_logging(cfg)
+    checks = preflight.run_checks(CONFIG_PATH, BASE_DIR, scope="telegram")
+    for c in checks:
+        if c.level == preflight.FAIL:
+            log.error("%s%s", c.title, f" — {c.detail}" if c.detail else "")
+            if c.hint:
+                log.error("   ↳ %s", c.hint)
+    if any(c.level == preflight.FAIL for c in checks):
+        log.error("Login abortado: corrige lo anterior y reintenta.")
+        return 1
+
+    t = cfg["telegram"]
+    SESSION_DIR.mkdir(parents=True, exist_ok=True)
+    app = Client(
+        name=t.get("session_name", "soul_agent"),
+        api_id=int(t["api_id"]),
+        api_hash=t["api_hash"],
+        phone_number=t.get("phone_number"),
+        workdir=str(SESSION_DIR),
+        in_memory=False,
+    )
+    await app.connect()
+    try:
+        me = None
+        try:
+            me = await app.get_me()
+        except Exception:
+            me = None
+        if me is None:
+            print("🔗 Escanea el QR con el móvil donde ya tienes la cuenta abierta:\n"
+                  "   Telegram → Ajustes → Privacidad y seguridad → Sesiones activas\n"
+                  "   → Vincular dispositivo\n", flush=True)
+            me = await _qr_loop(app)
+            if me is None:
+                return 1
+
+        print(f"✅ Login OK: {me.first_name} (@{me.username}) id={me.id}")
+        session_str = await app.export_session_string()
+        out = session_string_path(cfg)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(session_str, encoding="utf-8")
+        try:
+            os.chmod(out, 0o600)
+        except OSError:
+            pass
+        print(f"🔑 Session string guardada: {out} ({len(session_str)} caracteres)")
+        print(f"SESSION_STRING={session_str}")
+
+        if not int(cfg.get("auth", {}).get("owner_user_id") or 0):
+            def _set_owner(c: dict) -> None:
+                c.setdefault("auth", {})["owner_user_id"] = me.id
+            config_store.update_config(CONFIG_PATH, _set_owner)
+            print(f"   auth.owner_user_id = {me.id} guardado en config.json")
+    finally:
+        try:
+            await app.stop()
+        except Exception:
+            pass
+    return 0
+
+
 def main() -> None:
     args = sys.argv[1:]
     if "--init" in args:
         sys.exit(preflight.init_config(CONFIG_PATH, BASE_DIR))
+    if "--login" in args:
+        sys.exit(asyncio.run(_login_only()))
+    if "--qr" in args:
+        sys.exit(asyncio.run(_qr_login()))
     if "--check" in args:
         checks = preflight.run_checks(CONFIG_PATH, BASE_DIR,
-                                      check_network="--net" in args)
+                                      check_network="--net" in args,
+                                      scope="telegram" if "--telegram" in args else "all")
         print(preflight.format_report(checks))
         sys.exit(1 if any(c.level == preflight.FAIL for c in checks) else 0)
     if args and args[0] in ("-h", "--help"):
-        print("Uso: python soul_agent.py [--check [--net] | --init]\n"
+        print("Uso: python soul_agent.py [--check [--net] | --login | --qr | --init]\n"
               "  (sin argumentos)  arranca el agente\n"
               "  --check           valida config, dependencias y permisos\n"
               "  --check --net     además prueba la API de IA\n"
+              "  --check --telegram  solo credenciales de Telegram\n"
+              "  --login           inicia sesión y guarda session/ (pide el código)\n"
+              "  --qr              login por QR (sin código) + session string\n"
               "  --init            crea config.json desde config.example.json")
         return
     try:

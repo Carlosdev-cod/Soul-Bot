@@ -3,7 +3,8 @@
     "api_id": 0,
     "api_hash": "REEMPLAZA_CON_TU_API_HASH",
     "phone_number": "+1234567890",
-    "session_name": "soul_agent"
+    "session_name": "soul_agent",
+    "session_string": ""
   },
   "ai": {
     "base_url": "https://api.openai.com/v1",

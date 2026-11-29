@@ -142,15 +142,41 @@ def _check_telegram(t: dict, base: Path) -> list[Check]:
 
     session_name = t.get("session_name") or "soul_agent"
     session_file = base / "session" / f"{session_name}.session"
-    if session_file.exists():
-        out.append(Check(OK, "Sesión de Telegram existente",
-                         f"{session_file.name} — no pedirá código"))
+    string_file = base / "session" / f"{session_name}.session_string"
+    if (t.get("session_string") or "").strip() or string_file.exists():
+        out.append(Check(OK, "Session string disponible",
+                         string_file.name if string_file.exists() else "en config.json",
+                         "No pedirá código ni QR."))
+    elif session_file.exists():
+        uid = _session_user_id(session_file)
+        if uid:
+            out.append(Check(OK, "Sesión de Telegram autorizada",
+                             f"{session_file.name} — user_id={uid}"))
+        else:
+            out.append(Check(WARN, "Archivo de sesión sin autorizar",
+                             f"{session_file.name} existe pero no tiene user_id",
+                             "Kurigram crea el archivo al conectar, antes del login: "
+                             "hace falta completar el login (código o --qr)."))
     else:
         out.append(Check(WARN, "Sin sesión guardada todavía",
                          f"se creará {session_file.name} al iniciar sesión",
                          "La primera ejecución pedirá el código de Telegram "
-                         "(y la contraseña 2FA si la tienes)."))
+                         "(y la contraseña 2FA si la tienes), o usa --qr."))
     return out
+
+
+def _session_user_id(session_file: Path) -> int | None:
+    """Lee el user_id de un .session de Kurigram sin abrirlo con el cliente."""
+    try:
+        import sqlite3
+        con = sqlite3.connect(f"file:{session_file}?mode=ro", uri=True)
+        try:
+            row = con.execute("SELECT user_id FROM sessions LIMIT 1").fetchone()
+        finally:
+            con.close()
+        return int(row[0]) if row and row[0] else None
+    except Exception:
+        return None
 
 
 def _check_ai(ai: dict) -> list[Check]:
@@ -212,8 +238,12 @@ def _check_soul_and_modes(cfg: dict, base: Path) -> list[Check]:
 
 
 def run_checks(config_path: str | Path, base_dir: str | Path,
-               check_network: bool = False) -> list[Check]:
-    """Devuelve la lista de comprobaciones. No lanza excepciones."""
+               check_network: bool = False, scope: str = "all") -> list[Check]:
+    """Devuelve la lista de comprobaciones. No lanza excepciones.
+
+    scope="telegram" omite los chequeos de IA (login de la cuenta sin API key),
+    scope="all" valida todo lo necesario para que el agente funcione.
+    """
     config_path = Path(config_path)
     base = Path(base_dir)
     checks: list[Check] = _check_deps() + _check_dirs(base)
@@ -249,10 +279,11 @@ def run_checks(config_path: str | Path, base_dir: str | Path,
         "se asignará a la cuenta conectada al iniciar sesión" if not owner else str(owner),
     ))
     checks += _check_telegram(cfg["telegram"], base)
-    checks += _check_ai(cfg["ai"])
-    checks += _check_soul_and_modes(cfg, base)
+    if scope != "telegram":
+        checks += _check_ai(cfg["ai"])
+        checks += _check_soul_and_modes(cfg, base)
 
-    if check_network:
+    if check_network and scope != "telegram":
         checks.append(_check_network(cfg["ai"]))
     return checks
 

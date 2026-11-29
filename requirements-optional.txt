@@ -5,3 +5,7 @@
 # Si falla la compilación, el agente funciona igual con kurigram en modo puro
 # Python, solo que algo más lento.
 tgcrypto>=1.2.5
+
+# Login por QR (`python soul_agent.py --qr`): sin esto solo funciona el
+# login por código. qrcode[pil] dibuja el QR en la terminal.
+qrcode[pil]>=7.4

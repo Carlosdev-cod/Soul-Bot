@@ -151,6 +151,22 @@ python soul_agent.py --check --net  # además prueba la API de IA (GET /v1/model
 El mismo chequeo corre al arrancar: si falta `api_id`, `api_hash` o la API key, el agente
 aborta de inmediato con el motivo en vez de fallar más tarde dentro de Kurigram.
 
+### Si el código de Telegram no llega: login por QR
+
+Cuando Telegram no entrega el código (SMS bloqueado o el de la app no aparece), no hace
+falta código: se vincula la sesión escaneando un QR desde un móvil que ya tenga la cuenta
+abierta. Requiere `pip install -r requirements-optional.txt`.
+
+```bash
+python soul_agent.py --qr
+```
+
+Muestra el QR en la terminal. En el móvil: **Ajustes → Privacidad y seguridad → Sesiones
+activas → Vincular dispositivo**. Al terminar guarda la sesión y exporta
+`session/<session_name>.session_string` (permisos 600) para reutilizarla en otro host sin
+volver a loguear. También puedes pegar esa cadena en `telegram.session_string` de
+`config.json`; el cliente la prefiere sobre el archivo `.session`.
+
 ## Ejecución
 
 ```bash
