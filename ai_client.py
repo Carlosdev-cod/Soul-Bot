@@ -190,10 +190,35 @@ class AIClient:
                 # (aunque el modelo puede elegir no usarlos)
                 self._tools_supported = True
                 self._tools_checked_at = time.time()
-        try:
-            text = data["choices"][0]["message"]["content"] or ""
-        except (KeyError, IndexError) as e:
-            raise AIError(f"Unexpected AI response shape: {data}") from e
+        text = ""
+        for attempt in (1, 2):
+            try:
+                choice = data["choices"][0]
+            except (KeyError, IndexError) as e:
+                raise AIError(f"Unexpected AI response shape: {data}") from e
+            msg = choice.get("message") or {}
+            text = (msg.get("content") or "").strip()
+            reasoning = msg.get("reasoning_content") or ""
+            finish = choice.get("finish_reason")
+            if text:
+                break
+            # Modelo razonador: puede gastar todo el presupuesto en
+            # reasoning_content y devolver content vacío con finish=length.
+            if finish == "length" and attempt == 1:
+                base = max_tokens or self.max_tokens
+                bumped = min(max(base * 2, 16000), 32000)
+                log.warning(
+                    "Respuesta vacía (finish=length, %d chars de razonamiento); "
+                    "reintentando con max_tokens=%d", len(reasoning), bumped)
+                payload = self._payload(messages, model, temperature, bumped,
+                                        use_extra)
+                data = await self._post_chat(payload)
+                continue
+            raise AIError(
+                "El modelo devolvió contenido vacío "
+                f"(finish_reason={finish}, {len(reasoning)} chars de "
+                "razonamiento). Sube ai.max_tokens o usa un modelo sin "
+                "razonamiento.")
         return ChatResponse(
             text=text,
             raw=data,

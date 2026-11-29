@@ -177,6 +177,8 @@ class SoulAgent:
         self.paused = False
         self._refresh_task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
+        # Escaneo en curso (para poder detenerlo con /soul_scan_stop)
+        self._scan_runner: BackfillRunner | None = None
         # Telegram client
         self.app = build_client(cfg)
         self.me: User | None = None
@@ -660,6 +662,8 @@ class SoulAgent:
             await self._handle_models_command(message)
         elif cmd in ("soul_scan", "soul_scan_groups", "soul_scan_private"):
             await self._handle_scan(client, message, cmd, args)
+        elif cmd in ("soul_scan_stop", "soul_stop"):
+            await self._handle_scan_stop(message)
         elif cmd == "soul_exclude":
             await self._handle_exclude(message, args, add=True)
         elif cmd == "soul_unexclude":
@@ -791,8 +795,26 @@ class SoulAgent:
                     f"{muestra}. Usa IDs numéricos, ej: /soul_scan -100123,456"
                 )
 
+        if not only_chat_ids:
+            # Lista persistente de chats permitidos (config.scan.only_chat_ids).
+            # Si está vacía, el escaneo sin argumentos recorre todos los chats.
+            cfg_ids = scan_cfg.get("only_chat_ids") or []
+            try:
+                only_chat_ids = [int(x) for x in cfg_ids]
+            except (TypeError, ValueError):
+                log.warning("scan.only_chat_ids contiene valores no numéricos: %s",
+                            cfg_ids)
+                only_chat_ids = []
+
         if only_chat_ids:
             log.info("Scanning specific chats: %s", only_chat_ids)
+
+        if self._scan_runner is not None:
+            await message.reply(
+                "⏳ Ya hay un escaneo en curso. Espera a que termine "
+                "o deténlo con /soul_scan_stop."
+            )
+            return
         
         # Reporter de Telegram
         sent_msg = None
@@ -821,15 +843,19 @@ class SoulAgent:
             ai_chat_send=send_fn,
             ai_chat_edit=edit_fn,
         )
+        self._scan_runner = runner
         try:
             stats = await runner.run(only_chat_ids=only_chat_ids or None)
         except Exception as e:
             log.exception("Backfill failed: %s", e)
             await message.reply(f"❌ Backfill falló: {e}")
             return
+        finally:
+            self._scan_runner = None
         # Mensaje final detallado en Telegram
         report = "\n".join([
-            "✅ **Backfill completado**",
+            "⏹ **Backfill detenido**" if stats.cancelled
+            else "✅ **Backfill completado**",
             *stats.summary_lines(),
         ])
         try:
@@ -856,6 +882,19 @@ class SoulAgent:
             log.warning("Post-scan context refresh failed: %s", e)
 
     # -------------------------------------------------------------- exclusiones
+    async def _handle_scan_stop(self, message: Message) -> None:
+        """Detiene el escaneo en curso (corta en el siguiente mensaje)."""
+        runner = self._scan_runner
+        if runner is None:
+            await message.reply("ℹ️ No hay ningún escaneo en curso.")
+            return
+        runner.cancel()
+        log.info("Scan stop requested by owner")
+        await message.reply(
+            "⏹ Deteniendo el escaneo… se corta en el mensaje actual y "
+            "te mando el resumen de lo que alcanzó a guardar."
+        )
+
     async def _handle_exclude(self, message: Message, args: str, add: bool) -> None:
         """Agrega o quita un chat de la lista de exclusiones."""
         if not args.strip():
@@ -1246,6 +1285,7 @@ _HELP_TEXT = """🪪 **Soul Agent** — comandos del dueño
 /soul_scan 123,456,789 — esos 3 chats específicos
 /soul_scan_groups — solo grupos
 /soul_scan_private — solo privados
+/soul_scan_stop — detiene el escaneo en curso (guarda lo ya escaneado)
 
 🗑️ Eliminar mensajes de la DB:
 /soul_delete — ver opciones para borrar tus mensajes de la DB

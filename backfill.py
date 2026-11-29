@@ -43,6 +43,7 @@ class BackfillStats:
     already_in_store: int = 0
     new_inserted: int = 0
     failed_chats: int = 0
+    cancelled: bool = False
     by_chat_type: dict = field(default_factory=dict)
     chat_titles: list = field(default_factory=list)
 
@@ -55,6 +56,8 @@ class BackfillStats:
             f"♻️ Ya estaban en BD: {self.already_in_store}",
             f"⚠️ Chats con error: {self.failed_chats}",
         ]
+        if self.cancelled:
+            lines.append("⏹ Detenido por el usuario (parcial)")
         if self.by_chat_type:
             parts = [f"{k}={v}" for k, v in self.by_chat_type.items()]
             lines.append(f"📂 Por tipo: {', '.join(parts)}")
@@ -89,6 +92,16 @@ class BackfillRunner:
         )
         self.ai_chat_send = ai_chat_send
         self.ai_chat_edit = ai_chat_edit
+        # Señal de cancelación: se consulta entre chats y entre mensajes.
+        self._cancel = asyncio.Event()
+
+    def cancel(self) -> None:
+        """Pide detener el escaneo en curso (se corta en el siguiente mensaje)."""
+        self._cancel.set()
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancel.is_set()
 
     # -------------------------------------------------------------- API
     async def _list_dialogs(self) -> list[Chat]:
@@ -116,6 +129,9 @@ class BackfillRunner:
             inserted = 0
             async for message in self.app.get_chat_history(
                     chat.id, limit=self.backfill_limit):
+                if self._cancel.is_set():
+                    log.info("Backfill cancelado dentro de %s", chat_title)
+                    return
                 bar.update(1, note=f"{chat_title[:30]}")
                 if not message.from_user or message.from_user.id != self.owner_id:
                     continue
@@ -209,6 +225,11 @@ class BackfillRunner:
         try:
             step_idx = 0
             for chat in chats:
+                if self._cancel.is_set():
+                    stats.cancelled = True
+                    log.info("Backfill cancelado: %d chats restantes sin escanear",
+                             len(chats) - step_idx)
+                    break
                 step_idx += 1
                 ctype = (chat.type.value if isinstance(chat.type, ChatType)
                          else str(chat.type))
@@ -232,7 +253,8 @@ class BackfillRunner:
             bar.finish(note=f"chats={stats.chats_scanned}")
         if reporter:
             await reporter.finish(
-                "✅ Backfill completado",
+                "⏹ Backfill detenido" if stats.cancelled
+                else "✅ Backfill completado",
                 summary_lines=stats.summary_lines(),
             )
         log.info("Backfill done: %s", stats)

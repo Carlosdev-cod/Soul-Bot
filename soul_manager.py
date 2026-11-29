@@ -255,11 +255,31 @@ class SoulManager:
             return self._cached_soul
         return None
 
-    def _save_soul(self, content: str) -> None:
+    def _save_soul(self, content: str) -> bool:
+        """Guarda el Soul.md. Nunca sobrescribe con contenido vacío o basura.
+
+        Devuelve True si escribió. Un modelo razonador puede devolver `content`
+        vacío cuando agota el presupuesto en `reasoning_content`; sin este
+        guard el archivo quedaba en 0 bytes y el agente decía «actualizado».
+        """
+        text = (content or "").strip()
+        if len(text) < 50:
+            log.error("Soul.md NO guardado: contenido inválido (%d caracteres); "
+                      "se conserva la versión anterior", len(text))
+            return False
         self.soul_md_path.parent.mkdir(parents=True, exist_ok=True)
-        self.soul_md_path.write_text(content, encoding="utf-8")
-        self._cached_soul = content
+        self.soul_md_path.write_text(text, encoding="utf-8")
+        self._cached_soul = text
         self._cache_at = time.time()
+        return True
+
+    def _soul_max_tokens(self) -> int:
+        """Presupuesto de salida para generar Soul.md (configurable)."""
+        try:
+            base = int(getattr(self.ai, "max_tokens", 0) or 0)
+        except (TypeError, ValueError):
+            base = 0
+        return min(max(base, 8000), 32000)
 
     def _validate_soul_content(self, text: str) -> str | None:
         """Valida que el Soul.md generado no contenga contenido basura.
@@ -267,7 +287,8 @@ class SoulManager:
         Retorna None si es válido, o un string con el error si no lo es.
         """
         if not text or len(text) < 50:
-            return "Demasiado corto para ser un Soul.md válido"
+            return (f"Demasiado corto para ser un Soul.md válido "
+                    f"({len(text or '')} caracteres)")
         
         text_lower = text.lower()
         
@@ -321,7 +342,8 @@ class SoulManager:
         )
         try:
             text = await self.ai.chat_text(SOUL_SYSTEM_PROMPT, user_prompt,
-                                           temperature=0.4, max_tokens=8000)
+                                           temperature=0.4,
+                                           max_tokens=self._soul_max_tokens())
         except AIError as e:
             log.error("Initial Soul.md generation failed: %s", e)
             return AnalysisResult(ok=False, error=str(e))
@@ -333,7 +355,11 @@ class SoulManager:
             log.warning("Soul.md validation failed: %s", validation_error)
             return AnalysisResult(ok=False, error=f"Soul.md inválido: {validation_error}")
         
-        self._save_soul(text)
+        if not self._save_soul(text):
+            return AnalysisResult(
+                ok=False,
+                error="No se guardó Soul.md: el modelo devolvió contenido vacío "
+                      "(sube ai.max_tokens o cambia de modelo)")
         await self.store.mark_analyzed(
             [(m["chat_id"], m["message_id"]) for m in msgs]
         )
@@ -389,12 +415,23 @@ class SoulManager:
             )
             try:
                 text = await self.ai.chat_text(UPDATE_SYSTEM_PROMPT, user_prompt,
-                                               temperature=0.4, max_tokens=8000)
+                                               temperature=0.4,
+                                               max_tokens=self._soul_max_tokens())
             except AIError as e:
                 log.error("Soul.md refresh failed: %s", e)
                 return AnalysisResult(ok=False, error=str(e))
             text = _strip_codefence(text)
-            self._save_soul(text)
+            # Igual que en el build inicial: no sobrescribir con basura.
+            validation_error = self._validate_soul_content(text)
+            if validation_error:
+                log.warning("Soul.md refresh descartado: %s", validation_error)
+                return AnalysisResult(
+                    ok=False, error=f"Soul.md inválido: {validation_error}")
+            if not self._save_soul(text):
+                return AnalysisResult(
+                    ok=False,
+                    error="No se guardó Soul.md: el modelo devolvió contenido "
+                          "vacío (sube ai.max_tokens o cambia de modelo)")
             await self.store.mark_analyzed(
                 [(m["chat_id"], m["message_id"]) for m in msgs]
             )
