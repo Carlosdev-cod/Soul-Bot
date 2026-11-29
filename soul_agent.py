@@ -5,8 +5,10 @@ Agente de Telegram (cuenta de usuario, no bot) que aprende tu patrón de
 escritura, lo plasma en Soul.md y responde como tú en chats autorizados.
 
 Requisitos:
-  - pip install kurigram tgcrypto httpx
+  - pip install -r requirements.txt   (ver README; tgcrypto es opcional)
+  - python soul_agent.py --init       (crea config.json desde el ejemplo)
   - Editar config.json con tus creds de Telegram (my.telegram.org).
+  - python soul_agent.py --check      (valida config sin arrancar)
   - La primera vez pide el código de login por consola.
 
 Comandos del dueño (solo él, en cualquier chat):
@@ -55,6 +57,7 @@ from pyrogram.types import Message, User
 from pyrogram.enums import ChatAction, ChatType
 
 import config_store
+import preflight
 from agent_tools import TelegramToolbox
 from ai_client import AIClient, AIError
 from auth_manager import AuthManager
@@ -1267,11 +1270,18 @@ async def _amain() -> None:
     cfg = load_config()
     setup_logging(cfg)
     log.info("Config loaded from %s", CONFIG_PATH)
-    # Sanity check de creds
-    t = cfg["telegram"]
-    if not t.get("api_id") or not t.get("api_hash") or t.get("api_hash").startswith("PON_AQUI"):
-        log.error("Telegram api_id/api_hash no configurados en config.json. Edítalo y reinicia.")
+    # Preflight: falla rápido y con mensaje claro si faltan credenciales
+    checks = preflight.run_checks(CONFIG_PATH, BASE_DIR)
+    for c in checks:
+        if c.level == preflight.FAIL:
+            log.error("%s%s", c.title, f" — {c.detail}" if c.detail else "")
+            if c.hint:
+                log.error("   ↳ %s", c.hint)
+    if any(c.level == preflight.FAIL for c in checks):
+        log.error("Arranque abortado. Corrige config.json y reintenta "
+                  "(informe completo: python soul_agent.py --check)")
         sys.exit(1)
+
     agent = SoulAgent(cfg)
     # Capturar Ctrl-C
     loop = asyncio.get_running_loop()
@@ -1288,6 +1298,21 @@ async def _amain() -> None:
 
 
 def main() -> None:
+    args = sys.argv[1:]
+    if "--init" in args:
+        sys.exit(preflight.init_config(CONFIG_PATH, BASE_DIR))
+    if "--check" in args:
+        checks = preflight.run_checks(CONFIG_PATH, BASE_DIR,
+                                      check_network="--net" in args)
+        print(preflight.format_report(checks))
+        sys.exit(1 if any(c.level == preflight.FAIL for c in checks) else 0)
+    if args and args[0] in ("-h", "--help"):
+        print("Uso: python soul_agent.py [--check [--net] | --init]\n"
+              "  (sin argumentos)  arranca el agente\n"
+              "  --check           valida config, dependencias y permisos\n"
+              "  --check --net     además prueba la API de IA\n"
+              "  --init            crea config.json desde config.example.json")
+        return
     try:
         asyncio.run(_amain())
     except KeyboardInterrupt:

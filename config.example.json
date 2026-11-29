@@ -1,13 +1,13 @@
 {
   "telegram": {
     "api_id": 0,
-    "api_hash": "YOUR_API_HASH_HERE",
+    "api_hash": "REEMPLAZA_CON_TU_API_HASH",
     "phone_number": "+1234567890",
     "session_name": "soul_agent"
   },
   "ai": {
     "base_url": "https://api.openai.com/v1",
-    "api_key": "sk-YOUR_API_KEY_HERE",
+    "api_key": "REEMPLAZA_CON_TU_API_KEY",
     "chat_model": "gpt-4",
     "vision_model": "gpt-4-vision-preview",
     "selected_model": null,

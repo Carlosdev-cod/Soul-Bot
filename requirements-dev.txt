@@ -1,0 +1,4 @@
+# Dependencias de desarrollo y tests.
+#   pip install -r requirements.txt -r requirements-dev.txt
+pytest>=8.0
+pytest-asyncio>=0.23

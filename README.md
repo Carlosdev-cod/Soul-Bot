@@ -109,8 +109,8 @@ git clone https://github.com/Carlosdev-cod/Soul-Bot.git
 cd Soul-Bot
 python3 -m venv venv
 source venv/bin/activate
-pip install -r requirements.txt
-cp config.example.json config.json
+pip install -r requirements.txt          # opcional: -r requirements-optional.txt (tgcrypto)
+python soul_agent.py --init              # crea config.json desde el ejemplo
 ```
 
 Edita `config.json` y completa tus credenciales. No subas este archivo: contiene secretos y está incluido en `.gitignore`.
@@ -138,6 +138,18 @@ Edita `config.json` y completa tus credenciales. No subas este archivo: contiene
 ```
 
 También puedes dejar `owner_user_id` en `0`: al iniciar sesión se asigna automáticamente a la cuenta conectada.
+
+### Comprobar que todo está listo (preflight)
+
+Antes de arrancar, valida configuración, dependencias y permisos sin tocar Telegram:
+
+```bash
+python soul_agent.py --check        # informe ✅/⚠️/❌ ; sale con código 1 si hay errores
+python soul_agent.py --check --net  # además prueba la API de IA (GET /v1/models)
+```
+
+El mismo chequeo corre al arrancar: si falta `api_id`, `api_hash` o la API key, el agente
+aborta de inmediato con el motivo en vez de fallar más tarde dentro de Kurigram.
 
 ## Ejecución
 
@@ -309,9 +321,12 @@ Soul-Bot/
 ├── config_store.py     # Escritura atómica read-modify-write de config.json
 ├── backfill.py         # Escaneo/deduplicación de historial
 ├── progress.py         # Progreso de consola y Telegram
-├── tests/              # Suite pytest (73 tests, sin necesidad de Telegram)
+├── preflight.py        # Doctor: valida config, deps y permisos (--check/--init)
+├── tests/              # Suite pytest (84 tests, sin necesidad de Telegram)
 ├── config.example.json # Configuración de ejemplo
 ├── requirements.txt    # Dependencias
+├── requirements-optional.txt  # Extras (tgcrypto)
+├── requirements-dev.txt       # pytest + pytest-asyncio
 ├── Soul.md             # Generado localmente, no se versiona
 ├── data/               # SQLite local (mensajes + memorias + tareas), no se versiona
 ├── session/            # Sesión Telegram, no se versiona
@@ -339,7 +354,7 @@ python -m json.tool config.example.json >/dev/null
 Ejecutar la suite de tests (no necesita credenciales de Telegram):
 
 ```bash
-pip install pytest pytest-asyncio
+pip install -r requirements-dev.txt
 pytest tests/ -v
 ```
 

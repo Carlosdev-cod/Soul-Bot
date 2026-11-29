@@ -1,0 +1,7 @@
+# Dependencias opcionales de Soul Bot.
+#   pip install -r requirements-optional.txt
+#
+# Aceleración de cifrado MTProto (requiere compilador C: gcc/clang + headers).
+# Si falla la compilación, el agente funciona igual con kurigram en modo puro
+# Python, solo que algo más lento.
+tgcrypto>=1.2.5
