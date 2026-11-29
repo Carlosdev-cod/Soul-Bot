@@ -274,7 +274,17 @@ class SoulAgent:
             command = first.split("@")[0] if first else ""
             if command.startswith("/soul_") or command == "/models":
                 log.info("Admin command detected: %s", text)
-                await self._handle_admin_command(client, message)
+                try:
+                    await self._handle_admin_command(client, message)
+                except Exception as e:  # noqa: BLE001
+                    # Sin esto el comando moría en el dispatcher y el usuario
+                    # no recibía nada: fallo invisible en el chat.
+                    log.exception("Admin command failed: %s", text)
+                    try:
+                        await message.reply(
+                            f"❌ Error en {command}: {type(e).__name__}: {e}")
+                    except Exception:
+                        pass
                 return  # No procesar más handlers para este mensaje
             # Si no es comando, procesar normalmente
             await self._maybe_capture(message)
@@ -516,7 +526,7 @@ class SoulAgent:
 
         async def reply(text: str):
             try:
-                await message.reply(text, quote=True)
+                await message.reply(text)
             except Exception:
                 pass
 
@@ -636,11 +646,10 @@ class SoulAgent:
             if len(soul) > 4000:
                 soul = soul[:4000] + "\n\n... (truncado)"
             try:
-                await message.reply(soul, quote=True)
+                await message.reply(soul)
             except Exception as e:
                 log.error("Failed to send Soul.md: %s", e)
-                await message.reply("⚠️ No se pudo enviar Soul.md (revisa el log).",
-                                    quote=True)
+                await message.reply("⚠️ No se pudo enviar Soul.md (revisa el log).")
         elif cmd == "soul_stats":
             await reply(await self._format_stats())
         elif cmd == "soul_learn":
@@ -679,10 +688,10 @@ class SoulAgent:
         try:
             models = await self.ai.list_models()
         except AIError as e:
-            await message.reply(f"❌ No pude consultar los modelos de la API: {e}", quote=True)
+            await message.reply(f"❌ No pude consultar los modelos de la API: {e}")
             return
         if not models:
-            await message.reply("⚠️ El endpoint no publicó modelos disponibles.", quote=True)
+            await message.reply("⚠️ El endpoint no publicó modelos disponibles.")
             return
         args = (message.text or "").split(maxsplit=1)
         requested = args[1].strip() if len(args) == 2 else ""
@@ -705,7 +714,7 @@ class SoulAgent:
                 if not match:
                     await message.reply(
                         f"❌ Modelo no disponible: `{requested}`\n\n" +
-                        "Usa exactamente uno de los IDs listados abajo.", quote=True
+                        "Usa exactamente uno de los IDs listados abajo."
                     )
                     return
                 self._update_config(lambda cfg: cfg.setdefault(
@@ -728,7 +737,6 @@ class SoulAgent:
             f"Origen: {source}\n\n"
             "Para seleccionar uno, escribe:\n"
             "`/models <model_id>`\n\n" + model_lines,
-            quote=True,
         )
 
     # -------------------------------------------------------------- config
@@ -780,8 +788,7 @@ class SoulAgent:
                 muestra = ", ".join(invalid_args[:5])
                 await message.reply(
                     f"⚠️ Ignoré {len(invalid_args)} argumento(s) no numérico(s): "
-                    f"{muestra}. Usa IDs numéricos, ej: /soul_scan -100123,456",
-                    quote=True
+                    f"{muestra}. Usa IDs numéricos, ej: /soul_scan -100123,456"
                 )
 
         if only_chat_ids:
@@ -793,7 +800,7 @@ class SoulAgent:
         async def send_fn(text: str):
             nonlocal sent_msg
             try:
-                sent_msg = await message.reply(text, quote=True)
+                sent_msg = await message.reply(text)
                 return sent_msg
             except Exception as e:
                 log.warning("progress send error: %s", e)
@@ -807,7 +814,7 @@ class SoulAgent:
                 log.debug("progress edit error: %s", e)
 
         count_text = f"{len(only_chat_ids)} chats específicos" if only_chat_ids else "todos los chats"
-        await message.reply(f"🔍 Iniciando backfill de {count_text}…", quote=True)
+        await message.reply(f"🔍 Iniciando backfill de {count_text}…")
         runner = BackfillRunner(
             app=client, store=self.store, owner_id=self.me.id,
             scan_cfg=scan_cfg,
@@ -818,7 +825,7 @@ class SoulAgent:
             stats = await runner.run(only_chat_ids=only_chat_ids or None)
         except Exception as e:
             log.exception("Backfill failed: %s", e)
-            await message.reply(f"❌ Backfill falló: {e}", quote=True)
+            await message.reply(f"❌ Backfill falló: {e}")
             return
         # Mensaje final detallado en Telegram
         report = "\n".join([
@@ -826,7 +833,7 @@ class SoulAgent:
             *stats.summary_lines(),
         ])
         try:
-            await message.reply(report, quote=True)
+            await message.reply(report)
         except Exception:
             pass
         # Tras backfill, sugerir refresh del Soul.md
@@ -834,8 +841,7 @@ class SoulAgent:
         unan = await self.store.count_unanalyzed()
         await message.reply(
             f"📈 Tienes {my_count} mensajes míos capturados ({unan} sin analizar).\n"
-            f"Ejecuta /soul_now para que la IA regenere el Soul.md con estos datos.",
-            quote=True
+            f"Ejecuta /soul_now para que la IA regenere el Soul.md con estos datos."
         )
         # Actualizar memoria contextual de los chats principales sin bloquear el
         # resultado del escaneo. Los demás chats se resumen bajo demanda.
@@ -854,28 +860,27 @@ class SoulAgent:
         """Agrega o quita un chat de la lista de exclusiones."""
         if not args.strip():
             await message.reply(
-                "Uso: /soul_exclude <chat_id> o /soul_unexclude <chat_id>",
-                quote=True
+                "Uso: /soul_exclude <chat_id> o /soul_unexclude <chat_id>"
             )
             return
         
         try:
             chat_id = int(args.strip())
         except ValueError:
-            await message.reply("⚠️ ID inválido. Debe ser un número.", quote=True)
+            await message.reply("⚠️ ID inválido. Debe ser un número.")
             return
         
         excluded = set(self.cfg.get("scan", {}).get("excluded_chat_ids", []))
         
         if add:
             if chat_id in excluded:
-                await message.reply(f"ℹ️ El chat {chat_id} ya estaba excluido.", quote=True)
+                await message.reply(f"ℹ️ El chat {chat_id} ya estaba excluido.")
                 return
             excluded.add(chat_id)
             action = "excluido"
         else:
             if chat_id not in excluded:
-                await message.reply(f"ℹ️ El chat {chat_id} no estaba excluido.", quote=True)
+                await message.reply(f"ℹ️ El chat {chat_id} no estaba excluido.")
                 return
             excluded.discard(chat_id)
             action = "incluido"
@@ -886,13 +891,13 @@ class SoulAgent:
         self._update_config(_mutate)
 
         # Actualizar runner si existe
-        await message.reply(f"✅ Chat {chat_id} {action} del escaneo.", quote=True)
+        await message.reply(f"✅ Chat {chat_id} {action} del escaneo.")
 
     async def _handle_list_excluded(self, message: Message) -> None:
         """Muestra la lista de chats excluidos."""
         excluded = self.cfg.get("scan", {}).get("excluded_chat_ids", [])
         if not excluded:
-            await message.reply("📋 No hay chats excluidos del escaneo.", quote=True)
+            await message.reply("📋 No hay chats excluidos del escaneo.")
             return
         
         lines = ["📋 **Chats excluidos del escaneo:**\n"]
@@ -900,7 +905,7 @@ class SoulAgent:
             lines.append(f"  • `{cid}`")
         lines.append(f"\nTotal: {len(excluded)} chats")
         lines.append("\nPara quitar: /soul_unexclude <chat_id>")
-        await message.reply("\n".join(lines), quote=True)
+        await message.reply("\n".join(lines))
 
     # -------------------------------------------------------------- delete
     async def _handle_delete(self, message: Message, args: str) -> None:
@@ -916,15 +921,13 @@ class SoulAgent:
             remaining = count_before - deleted
             if deleted == 0:
                 await message.reply(
-                    f"ℹ️ No se encontraron mensajes tuyos en el chat `{chat_id}`.",
-                    quote=True
+                    f"ℹ️ No se encontraron mensajes tuyos en el chat `{chat_id}`."
                 )
             else:
                 await message.reply(
                     f"🗑️ Eliminados **{deleted}** mensajes tuyos del chat `{chat_id}`.\n"
                     f"📈 Total restante en DB: {remaining} mensajes.\n"
-                    f"ℹ️ Soul.md no fue modificado.",
-                    quote=True
+                    f"ℹ️ Soul.md no fue modificado."
                 )
             return
 
@@ -932,13 +935,12 @@ class SoulAgent:
         if arg == "--confirm":
             total = await self.store.count_owner_messages()
             if total == 0:
-                await message.reply("ℹ️ No hay mensajes tuyos en la base de datos.", quote=True)
+                await message.reply("ℹ️ No hay mensajes tuyos en la base de datos.")
                 return
             deleted = await self.store.delete_owner_messages()
             await message.reply(
                 f"🗑️ Eliminados **{deleted}** mensajes tuyos de la base de datos.\n"
-                f"ℹ️ Soul.md no fue modificado.",
-                quote=True
+                f"ℹ️ Soul.md no fue modificado."
             )
         else:
             total = await self.store.count_owner_messages()
@@ -947,8 +949,7 @@ class SoulAgent:
                 f"**Opciones:**\n"
                 f"  • `/soul_delete --confirm` — borrar todos tus mensajes\n"
                 f"  • `/soul_delete <chat_id>` — borrar solo de un chat específico\n\n"
-                f"ℹ️ Soul.md **no** será modificado.",
-                quote=True
+                f"ℹ️ Soul.md **no** será modificado."
             )
 
     async def _handle_delete_analyzed(self, message: Message) -> None:
@@ -956,14 +957,13 @@ class SoulAgent:
         count = await self.store.count_analyzed()
         if count == 0:
             await message.reply(
-                "ℹ️ No hay mensajes analizados para eliminar.", quote=True
+                "ℹ️ No hay mensajes analizados para eliminar."
             )
             return
         deleted = await self.store.delete_owner_by_analysis(analyzed=True)
         await message.reply(
             f"🗑️ Eliminados **{deleted}** mensajes analizados de la DB.\n"
-            f"ℹ️ Soul.md no fue modificado (el perfil generado se mantiene intacto).",
-            quote=True
+            f"ℹ️ Soul.md no fue modificado (el perfil generado se mantiene intacto)."
         )
 
     async def _handle_delete_unanalyzed(self, message: Message) -> None:
@@ -971,14 +971,13 @@ class SoulAgent:
         unan = await self.store.count_unanalyzed()
         if unan == 0:
             await message.reply(
-                "ℹ️ No hay mensajes sin analizar para eliminar.", quote=True
+                "ℹ️ No hay mensajes sin analizar para eliminar."
             )
             return
         deleted = await self.store.delete_owner_by_analysis(analyzed=False)
         await message.reply(
             f"🗑️ Eliminados **{deleted}** mensajes sin analizar de la DB.\n"
-            f"ℹ️ Soul.md no fue modificado.",
-            quote=True
+            f"ℹ️ Soul.md no fue modificado."
         )
 
     # -------------------------------------------------------------- tools IA
@@ -995,8 +994,7 @@ class SoulAgent:
                 f"Uso: /soul_tools on|off\n\nEstado actual: {state}\n\n"
                 "Con las tools activas la IA puede ejecutar acciones reales "
                 "en Telegram: reaccionar, guardar recuerdos, programar "
-                "mensajes, buscar en tu historial…",
-                quote=True
+                "mensajes, buscar en tu historial…"
             )
             return
         self.toolbox.enabled = enable
@@ -1007,14 +1005,12 @@ class SoulAgent:
                 "✅ Tools de la IA **activadas**.\n\n"
                 "Ahora puede: reaccionar con emojis, guardar/recuperar "
                 "recuerdos, programar mensajes, buscar en tu historial y más "
-                f"({self.toolbox.stats()['tools_count']} tools).",
-                quote=True
+                f"({self.toolbox.stats()['tools_count']} tools)."
             )
         else:
             await message.reply(
                 "⏸️ Tools de la IA **desactivadas**. Seguirá respondiendo "
-                "solo texto.",
-                quote=True
+                "solo texto."
             )
 
     async def _handle_memory(self, message: Message, args: str) -> None:
@@ -1031,8 +1027,7 @@ class SoulAgent:
             await message.reply(
                 "📭 No hay memorias que mostrar.\n\n"
                 "La IA crea recuerdos automáticamente con la tool "
-                "`save_memory` cuando le pides recordar algo.",
-                quote=True
+                "`save_memory` cuando le pides recordar algo."
             )
             return
         lines = [title, ""]
@@ -1041,7 +1036,7 @@ class SoulAgent:
             lines.append(f"• `{r['key']}`: {content}")
         lines.append("")
         lines.append(f"Total: {total} | Borrar: /soul_forget <key>")
-        await message.reply("\n".join(lines), quote=True)
+        await message.reply("\n".join(lines))
 
     async def _handle_forget(self, message: Message, args: str) -> None:
         """Elimina una memoria por su key exacta."""
@@ -1049,16 +1044,15 @@ class SoulAgent:
         if not key:
             await message.reply(
                 "Uso: /soul_forget <key>\n\n"
-                "Ver memorias: /soul_memory",
-                quote=True
+                "Ver memorias: /soul_memory"
             )
             return
         removed = await self.memory.forget(key)
         if removed:
-            await message.reply(f"🗑️ Memoria `{key}` eliminada.", quote=True)
+            await message.reply(f"🗑️ Memoria `{key}` eliminada.")
         else:
             await message.reply(
-                f"ℹ️ No existe una memoria con la key `{key}`.", quote=True)
+                f"ℹ️ No existe una memoria con la key `{key}`.")
 
     async def _handle_tasks(self, message: Message) -> None:
         """Lista los mensajes programados pendientes."""
@@ -1067,8 +1061,7 @@ class SoulAgent:
             await message.reply(
                 "📭 No hay mensajes programados pendientes.\n\n"
                 "La IA puede programarlos con la tool `schedule_message` "
-                "(ej: «recuérdame en 2 horas…»).",
-                quote=True
+                "(ej: «recuérdame en 2 horas…»)."
             )
             return
         now = time.time()
@@ -1085,24 +1078,22 @@ class SoulAgent:
             lines.append(f"• `{t['id']}` → chat {t['chat_id']} ({when}): {text}")
         lines.append("")
         lines.append(f"Total: {len(tasks)} | Cancelar: /soul_cancel <id>")
-        await message.reply("\n".join(lines), quote=True)
+        await message.reply("\n".join(lines))
 
     async def _handle_cancel_task(self, message: Message, args: str) -> None:
         """Cancela un mensaje programado pendiente por su id."""
         task_id = args.strip()
         if not task_id:
             await message.reply(
-                "Uso: /soul_cancel <task_id>\n\nVer pendientes: /soul_tasks",
-                quote=True
+                "Uso: /soul_cancel <task_id>\n\nVer pendientes: /soul_tasks"
             )
             return
         ok = await self.scheduler.cancel(task_id)
         if ok:
-            await message.reply(f"✅ Tarea `{task_id}` cancelada.", quote=True)
+            await message.reply(f"✅ Tarea `{task_id}` cancelada.")
         else:
             await message.reply(
-                f"ℹ️ La tarea `{task_id}` no existe o ya no está pendiente.",
-                quote=True)
+                f"ℹ️ La tarea `{task_id}` no existe o ya no está pendiente.")
 
     # -------------------------------------------------------------- status
     async def _format_status(self) -> str:
